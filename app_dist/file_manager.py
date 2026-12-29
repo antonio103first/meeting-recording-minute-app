@@ -9,7 +9,7 @@ import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
-from config import MP3_SAVE_DIR, STT_SAVE_DIR, SUMMARY_SAVE_DIR
+from config import load_config, MP3_SAVE_DIR, STT_SAVE_DIR, SUMMARY_SAVE_DIR
 # 하위 호환 alias
 AUDIO_SAVE_DIR = MP3_SAVE_DIR
 
@@ -18,13 +18,19 @@ def get_default_base_name() -> str:
     return datetime.now().strftime("%Y%m%d_%H%M%S")
 
 
+def text_ext(key: str, default: str) -> str:
+    """설정 탭에서 고른 저장 확장자('txt' | 'md')"""
+    ext = load_config().get(key, default)
+    return ext if ext in ("txt", "md") else default
+
+
 def save_stt_text(text: str, save_dir: str, file_name: str) -> tuple:
-    """STT 변환본을 .txt 파일로 저장"""
+    """STT 변환본 저장 (.txt/.md — 설정)"""
     try:
         path = Path(save_dir)
         path.mkdir(parents=True, exist_ok=True)
         stem = file_name if not file_name.endswith((".txt", ".md")) else Path(file_name).stem
-        out = path / (stem + ".txt")
+        out = path / f"{stem}.{text_ext('stt_ext', 'txt')}"
         out.write_text(text, encoding="utf-8")
         return True, str(out)
     except Exception as e:
@@ -32,12 +38,12 @@ def save_stt_text(text: str, save_dir: str, file_name: str) -> tuple:
 
 
 def save_summary_text(text: str, save_dir: str, file_name: str) -> tuple:
-    """회의록 요약을 .md 파일로 저장"""
+    """회의록 요약 저장 (.md/.txt — 설정)"""
     try:
         path = Path(save_dir)
         path.mkdir(parents=True, exist_ok=True)
         stem = file_name if not file_name.endswith((".txt", ".md")) else Path(file_name).stem
-        out = path / (stem + ".md")
+        out = path / f"{stem}.{text_ext('summary_ext', 'md')}"
         out.write_text(text, encoding="utf-8")
         return True, str(out)
     except Exception as e:

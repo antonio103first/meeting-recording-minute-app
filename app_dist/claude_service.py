@@ -20,10 +20,13 @@ def _get_template(summary_mode: str):
         _SUMMARY_SPEAKER_TEMPLATE,
         _SUMMARY_IR_MD_TEMPLATE,
         _SUMMARY_ORG_TEMPLATE,
+        _SUMMARY_HOMILY_TEMPLATE,
         _trim_summary,
     )
     if summary_mode == "formal_md":
         return _SUMMARY_FORMAL_MD_TEMPLATE, _trim_summary
+    elif summary_mode == "homily":
+        return _SUMMARY_HOMILY_TEMPLATE, _trim_summary
     elif summary_mode == "lecture_md":
         return _SUMMARY_LECTURE_MD_TEMPLATE, _trim_summary
     elif summary_mode == "flow":
@@ -76,6 +79,8 @@ def summarize(stt_text: str, api_key: str, progress_cb=None,
         return False, "anthropic 패키지가 설치되지 않았습니다.\n명령 프롬프트에서 'python -m pip install anthropic' 실행 후 재시도해주세요."
 
     template, trim_fn = _get_template(summary_mode)
+    from gemini_service import apply_focus_person
+    template, focus_suffix = apply_focus_person(template, summary_mode)
 
     try:
         if progress_cb: progress_cb(10)
@@ -89,6 +94,7 @@ def summarize(stt_text: str, api_key: str, progress_cb=None,
         )
         if custom_instruction and custom_instruction.strip():
             prompt += f"\n\n[추가 지시사항]\n{custom_instruction.strip()}"
+        prompt += focus_suffix
 
         if progress_cb: progress_cb(30)
 

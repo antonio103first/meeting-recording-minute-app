@@ -43,7 +43,7 @@ import audio_player
 import updater
 
 # ── 색상 / 스타일 상수 ──────────────────────────────────
-APP_VERSION = "4.1.8"
+APP_VERSION = "4.1.9"
 APP_NAME    = "Roundtable"
 
 BG          = "#F5F6FA"
@@ -110,6 +110,10 @@ class App(tk.Tk):
         self._processing    = False
 
         # 파이프라인 임시 저장
+        # 본당·단체회의 양식은 config.json 에 parish_enabled 가 켜진 PC에서만 노출(직원 배포본은 꺼짐)
+        self._parish = bool(self._cfg.get("parish_enabled", False))
+        if not self._parish and self._cfg.get("summary_mode") == "org":
+            self._cfg["summary_mode"] = "topic"
         self._pipeline_sum_mode    = self._cfg.get("summary_mode", "topic")
         self._pipeline_ai_engine   = self._cfg.get("summary_engine", "gemini")  # "gemini" | "claude" | "chatgpt"
         self._pipeline_company_name = ""  # IR 미팅 모드 전용: 혁신의숲 API 조회 기업명
@@ -525,7 +529,7 @@ class App(tk.Tk):
         b_card = self._last_card
 
         tk.Label(b_card,
-                 text="저장된 STT 파일(.md)을 불러와 새로운 요약 방식으로 추가 변환합니다.",
+                 text="저장된 STT 파일(.txt/.md)을 불러와 새로운 요약 방식으로 추가 변환합니다.",
                  font=FONT_SMALL, bg=CARD_BG, fg=TEXT_LIGHT).pack(anchor="w", pady=(0, 6))
 
         # STT 파일 선택 행
@@ -543,9 +547,10 @@ class App(tk.Tk):
         # 커스텀 프롬프트 (1회성)
         cp_row = tk.Frame(b_card, bg=CARD_BG)
         cp_row.pack(fill="x", pady=4)
-        tk.Label(cp_row, text="추가 지시:", font=FONT_BODY,
+        tk.Label(cp_row, text="추가 요청:", font=FONT_BODY,
                  bg=CARD_BG, fg=TEXT, width=10, anchor="w").pack(side="left")
-        self._b_custom_prompt = tk.Entry(cp_row, font=FONT_BODY, width=50)
+        self._b_custom_prompt = tk.Text(cp_row, font=FONT_BODY, width=50, height=3,
+                                        wrap="word", relief="solid", bd=1)
         self._b_custom_prompt.pack(side="left", padx=4)
         tk.Label(cp_row,
                  text="(이번 변환에만 적용, 저장 안됨)",
@@ -912,6 +917,57 @@ class App(tk.Tk):
         self._ng_text.insert("1.0", self._cfg.get("name_glossary", ""))
         self._ng_text.pack(fill="x", pady=4)
         self._btn(ng_card, "저장", ACCENT, self._save_name_glossary, w=8).pack(anchor="w", padx=4)
+
+        # ─ 요약 중심 인물 ───────────────────────────────
+        self._card(inner, "🙋 요약 중심 인물").pack(fill="x", **pad)
+        fp_card = self._last_card
+        self._fp_enabled_var = tk.BooleanVar(value=self._cfg.get("focus_person_enabled", True))
+        tk.Checkbutton(fp_card, text="이 사람 중심으로 회의록 요약", variable=self._fp_enabled_var,
+                       bg=CARD_BG, font=FONT_BODY, activebackground=CARD_BG,
+                       command=self._save_focus_person).pack(anchor="w")
+        fp_row = tk.Frame(fp_card, bg=CARD_BG)
+        fp_row.pack(fill="x", pady=4)
+        tk.Label(fp_row, text="이름·직책:", font=FONT_BODY, bg=CARD_BG, fg=TEXT).pack(side="left")
+        self._fp_name_var = tk.StringVar(
+            value=self._cfg.get("focus_person", gemini.DEFAULT_FOCUS_PERSON))
+        # 입력하는 즉시 저장 — 「저장」을 누르지 않아도 다음 요약부터 적용
+        self._fp_name_var.trace_add("write", lambda *_: self._save_focus_person())
+        tk.Entry(fp_row, textvariable=self._fp_name_var, font=FONT_BODY, width=24,
+                 relief="solid", bd=1).pack(side="left", padx=6)
+        self._btn(fp_row, "저장", ACCENT, self._save_focus_person, w=8).pack(side="left", padx=4)
+        tk.Label(fp_card, text="예) 홍길동 팀장 · 비워 두면 중심 인물 없이 요약합니다. 강론, 강의, 컨퍼런스 등 일부 양식에는 적용하지 않습니다.",
+                 font=FONT_SMALL, bg=CARD_BG, fg=TEXT_LIGHT).pack(anchor="w")
+
+        if self._parish:
+            # ─ 본당 조직도 ──────────────────────────────────
+            self._card(inner, "⛪ 본당 조직도 (본당·단체회의 인명 참고)").pack(fill="x", **pad)
+            ro_card = self._last_card
+            self._roster_text = scrolledtext.ScrolledText(
+                ro_card, height=6, font=FONT_BODY, wrap="word", bg="#FAFAFA", relief="solid", bd=1)
+            self._roster_text.insert("1.0", self._cfg.get("parish_roster", ""))
+            self._roster_text.pack(fill="x", pady=4)
+            self._btn(ro_card, "저장", ACCENT, self._save_parish_roster, w=8).pack(anchor="w", padx=4)
+            tk.Label(ro_card, text="예) 재정관리위원장 홍길동 안드레아 · 이 PC에만 저장되며 본당·단체회의 양식에만 씁니다.",
+                     font=FONT_SMALL, bg=CARD_BG, fg=TEXT_LIGHT).pack(anchor="w")
+
+        # ─ 저장 파일 형식 ───────────────────────────────
+        self._card(inner, "📄 저장 파일 형식").pack(fill="x", **pad)
+        ext_card = self._last_card
+        self._ext_vars = {}
+        for label, key, default in (("STT 변환본", "stt_ext", "txt"),
+                                    ("회의록(요약)", "summary_ext", "md")):
+            row = tk.Frame(ext_card, bg=CARD_BG)
+            row.pack(fill="x", pady=2)
+            tk.Label(row, text=label, font=FONT_BODY, bg=CARD_BG, fg=TEXT,
+                     width=12, anchor="w").pack(side="left")
+            var = tk.StringVar(value=self._cfg.get(key, default))
+            self._ext_vars[key] = var
+            for ext in ("txt", "md"):
+                tk.Radiobutton(row, text="." + ext, variable=var, value=ext, bg=CARD_BG,
+                               font=FONT_BODY, activebackground=CARD_BG,
+                               command=self._save_file_ext).pack(side="left", padx=6)
+        tk.Label(ext_card, text="Obsidian 노트는 항상 .md 로 저장합니다.",
+                 font=FONT_SMALL, bg=CARD_BG, fg=TEXT_LIGHT).pack(anchor="w")
 
         # ─ 커스텀 프롬프트 ──────────────────────────────
         self._card(inner, "🎯 요약 커스텀 프롬프트").pack(fill="x", **pad)
@@ -1518,7 +1574,7 @@ class App(tk.Tk):
         def _browse():
             path = filedialog.askopenfilename(
                 title="Obsidian 이전 회의록 선택",
-                filetypes=[("Markdown 파일", "*.md"), ("텍스트 파일", "*.txt"), ("모든 파일", "*.*")],
+                filetypes=[("STT·텍스트 파일", "*.txt *.md"), ("모든 파일", "*.*")],
             )
             if path:
                 var.set(path)
@@ -1634,6 +1690,9 @@ class App(tk.Tk):
         tk.Radiobutton(frm1, text="강의 요약 — 소주제별 논리적 정리, 신앙/업무 강의 자동 적응",
                        variable=sum_mode_var, value="lecture_md",
                        bg=CARD_BG, font=_FONT_OPT, fg=TEXT, activebackground=CARD_BG).pack(anchor="w", pady=1)
+        tk.Radiobutton(frm1, text="성당 강론 — 말씀 풀이·예화·생활 실천",
+                       variable=sum_mode_var, value="homily",
+                       bg=CARD_BG, font=_FONT_OPT, fg=TEXT, activebackground=CARD_BG).pack(anchor="w", pady=1)
         tk.Radiobutton(frm1, text="네트워킹(티타임) — 티타임·비공식 네트워킹 대화 정리",
                        variable=sum_mode_var, value="flow",
                        bg=CARD_BG, font=_FONT_OPT, fg=TEXT, activebackground=CARD_BG).pack(anchor="w", pady=1)
@@ -1643,9 +1702,10 @@ class App(tk.Tk):
         tk.Radiobutton(frm1, text="컨퍼런스/간담회 — 다수 발표자 행사·세미나·라운드테이블",
                        variable=sum_mode_var, value="conference",
                        bg=CARD_BG, font=_FONT_OPT, fg=TEXT, activebackground=CARD_BG).pack(anchor="w", pady=1)
-        tk.Radiobutton(frm1, text="본당/단체 회의 — 본당 상임위·단체 등 부서/분과(비영리)",
-                       variable=sum_mode_var, value="org",
-                       bg=CARD_BG, font=_FONT_OPT, fg=TEXT, activebackground=CARD_BG).pack(anchor="w", pady=1)
+        if self._parish:
+            tk.Radiobutton(frm1, text="본당/단체 회의 — 본당 상임위·단체 등 부서/분과(비영리)",
+                           variable=sum_mode_var, value="org",
+                           bg=CARD_BG, font=_FONT_OPT, fg=TEXT, activebackground=CARD_BG).pack(anchor="w", pady=1)
 
         # AI 엔진
         frm_ai = tk.LabelFrame(dlg, text="  AI 요약 엔진  ", font=FONT_BODY,
@@ -1750,7 +1810,8 @@ class App(tk.Tk):
 
         mode_label_map = {
             "topic": "회의록",
-            "lecture_md": "강의요약", "flow": "네트워킹(티타임)", "phone": "전화통화메모"
+            "lecture_md": "강의요약", "flow": "네트워킹(티타임)", "phone": "전화통화메모",
+            "homily": "강론"
         }
         engine_label_map = {
             "gemini": "Gemini", "claude": "Claude", "chatgpt": "ChatGPT"
@@ -2244,6 +2305,7 @@ class App(tk.Tk):
             "speaker":     "주간회의",
             "conference":  "컨퍼런스",
             "org":         "단체회의",
+            "homily":      "강론",
         }
         _mode = mode or self._pipeline_sum_mode
         mode_label = mode_label_map.get(_mode, _mode)
@@ -2518,6 +2580,7 @@ class App(tk.Tk):
         # gemini_service 템플릿 재사용
         from claude_service import _get_template
         template, trim_fn = _get_template(summary_mode)
+        template, focus_suffix = gemini.apply_focus_person(template, summary_mode, self._cfg)
         try:
             if progress_cb: progress_cb(10)
             if cancel_event and cancel_event.is_set():
@@ -2531,6 +2594,7 @@ class App(tk.Tk):
             )
             if custom_instruction and custom_instruction.strip():
                 prompt += f"\n\n[추가 지시사항]\n{custom_instruction.strip()}"
+            prompt += focus_suffix
 
             if progress_cb: progress_cb(30)
 
@@ -2633,7 +2697,7 @@ class App(tk.Tk):
         mode_label_to_key = {
             "회의록": "topic",
             "강의요약": "lecture_md", "네트워킹(티타임)": "flow",
-            "전화통화메모": "phone",
+            "전화통화메모": "phone", "강론": "homily",
         }
         inferred_mode = mode_label_to_key.get(stored_mode, self._pipeline_sum_mode)
 
@@ -2644,7 +2708,7 @@ class App(tk.Tk):
     _PRECISE_MODES = [
         ("topic", "다자간협의"), ("formal_md", "업무미팅"), ("ir_md", "IR미팅"),
         ("flow", "티타임"), ("phone", "전화통화메모"), ("lecture_md", "강의요약"),
-        ("speaker", "주간회의"), ("conference", "컨퍼런스"), ("org", "단체회의"),
+        ("speaker", "주간회의"), ("conference", "컨퍼런스"), ("org", "단체회의"), ("homily", "강론"),
     ]
 
     def _guess_mode_from_name(self, file_name: str) -> str:
@@ -3935,6 +3999,21 @@ class App(tk.Tk):
                 f"{'✅' if ok else '❌'} {msg}"))
         threading.Thread(target=_run, daemon=True).start()
 
+    def _save_focus_person(self):
+        self._cfg["focus_person_enabled"] = bool(self._fp_enabled_var.get())
+        self._cfg["focus_person"] = self._fp_name_var.get().strip()
+        config.save_config(self._cfg)
+
+    def _save_parish_roster(self):
+        self._cfg["parish_roster"] = self._roster_text.get("1.0", "end").strip()
+        config.save_config(self._cfg)
+        messagebox.showinfo("저장", "본당 조직도를 저장했습니다.")
+
+    def _save_file_ext(self):
+        for key, var in self._ext_vars.items():
+            self._cfg[key] = var.get()
+        config.save_config(self._cfg)
+
     def _save_name_glossary(self):
         self._cfg["name_glossary"] = self._ng_text.get("1.0", "end").strip()
         config.save_config(self._cfg)
@@ -4039,7 +4118,7 @@ class App(tk.Tk):
         mode_label_map = {
             "topic": "다자간협의", "formal_md": "업무미팅", "ir_md": "IR미팅",
             "flow": "티타임", "phone": "전화통화메모", "lecture_md": "강의요약",
-            "speaker": "주간회의", "conference": "컨퍼런스", "org": "단체회의",
+            "speaker": "주간회의", "conference": "컨퍼런스", "org": "단체회의", "homily": "강론",
         }
         return f"🗂 {mode_label_map.get(self._pipeline_sum_mode, self._pipeline_sum_mode)}"
 
@@ -4067,7 +4146,10 @@ class App(tk.Tk):
             ("전화통화 메모 — 통화 내용 주제별 요약 + 질의응답", "phone"),
             ("컨퍼런스/간담회 — 다수 발표자 행사·세미나·라운드테이블", "conference"),
             ("본당/단체 회의 — 본당 상임위·단체·학교 등 부서/분과(비영리)", "org"),
+            ("성당 강론 — 말씀 풀이·예화·생활 실천", "homily"),
         ]:
+            if val == "org" and not self._parish:
+                continue
             tk.Radiobutton(frm, text=label, variable=sum_mode_var, value=val,
                            bg=BG, font=FONT_BODY, fg=TEXT,
                            activebackground=BG).pack(anchor="w")
@@ -4297,7 +4379,7 @@ class App(tk.Tk):
         """STT 파일 선택 (*.md)"""
         path = filedialog.askopenfilename(
             title="STT 변환 파일 선택",
-            filetypes=[("Markdown 파일", "*.md"), ("텍스트 파일", "*.txt"), ("모든 파일", "*.*")],
+            filetypes=[("STT·텍스트 파일", "*.txt *.md"), ("모든 파일", "*.*")],
             initialdir=str(config.STT_SAVE_DIR)
         )
         if path:
@@ -4339,7 +4421,10 @@ class App(tk.Tk):
             ("전화통화 메모 — 통화 내용 주제별 요약 + 질의응답", "phone"),
             ("컨퍼런스/간담회 — 다수 발표자 행사·세미나·라운드테이블", "conference"),
             ("본당/단체 회의 — 본당 상임위·단체·학교 등 부서/분과(비영리)", "org"),
+            ("성당 강론 — 말씀 풀이·예화·생활 실천", "homily"),
         ]:
+            if val == "org" and not self._parish:
+                continue
             tk.Radiobutton(frm, text=label, variable=sum_mode_var, value=val,
                            bg=BG, font=FONT_BODY, fg=TEXT,
                            activebackground=BG).pack(anchor="w")
@@ -4381,7 +4466,7 @@ class App(tk.Tk):
             pass
 
         # 커스텀 프롬프트 (1회성)
-        custom_inst = self._b_custom_prompt.get().strip()
+        custom_inst = self._b_custom_prompt.get("1.0", "end").strip()
         # 설정 탭 전역 프롬프트 + 1회성 프롬프트 결합
         global_prompt = ""
         if self._cfg.get("custom_prompt_enabled") and self._cfg.get("custom_prompt_text"):
@@ -4399,7 +4484,8 @@ class App(tk.Tk):
 
         mode_label_map = {
             "topic": "회의록",
-            "lecture_md": "강의요약", "flow": "네트워킹(티타임)", "phone": "전화통화메모"
+            "lecture_md": "강의요약", "flow": "네트워킹(티타임)", "phone": "전화통화메모",
+            "homily": "강론"
         }
         mode_label = mode_label_map.get(chosen_mode, chosen_mode)
 
@@ -4469,15 +4555,16 @@ class App(tk.Tk):
         _base = self._make_default_name(summary_text, mode=sum_mode or self._pipeline_sum_mode)
         if custom_inst.strip():
             _base += "_커스텀요약"
-        default_name = _base + ".md"
+        _ext = "." + fm.text_ext("summary_ext", "md")
+        default_name = _base + _ext
 
         # 저장 다이얼로그
         out_path = filedialog.asksaveasfilename(
             title="회의록 저장",
             initialfile=default_name,
             initialdir=str(config.SUMMARY_SAVE_DIR),
-            defaultextension=".md",
-            filetypes=[("Markdown", "*.md"), ("모든 파일", "*.*")]
+            defaultextension=_ext,
+            filetypes=[("텍스트 파일" if _ext == ".txt" else "Markdown", "*" + _ext), ("모든 파일", "*.*")]
         )
         if not out_path:
             self._b_status_var.set("저장 취소됨. 텍스트는 위에서 복사 가능합니다.")

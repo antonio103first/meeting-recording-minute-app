@@ -240,7 +240,7 @@ def upload_file(local_path: str, folder_id: str) -> tuple:
         ext       = Path(local_path).suffix.lower()
         mime_map  = {
             ".mp3": "audio/mpeg", ".wav": "audio/wav",
-            ".m4a": "audio/mp4", ".txt": "text/plain",
+            ".m4a": "audio/mp4", ".txt": "text/plain", ".md": "text/markdown",
         }
         mime  = mime_map.get(ext, "application/octet-stream")
         meta  = {"name": file_name, "parents": [folder_id]}
