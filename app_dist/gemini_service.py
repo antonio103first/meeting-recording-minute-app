@@ -1394,8 +1394,13 @@ _SPEAKER_CAUTION = """
 - `[화자1]`, `[화자2]` 같은 번호 표기는 요약 본문에 쓰지 않습니다."""
 
 
-# ── 요약 중심 인물 (설정 탭) ─────────────────────────────
-DEFAULT_FOCUS_PERSON = ""   # 배포 기본값은 공란 — 각자 설정 탭에서 입력
+# ── 요약 중심 인물 (녹음/변환 탭) ─────────────────────────
+DEFAULT_FOCUS_PERSON = "김정현 대표"   # 본인용 PC에서 입력하지 않으면 이 인물 중심으로 요약
+
+
+def default_focus(cfg: dict) -> str:
+    """직원 배포본(parish_enabled 꺼짐)은 기본 중심 인물이 공란이다."""
+    return DEFAULT_FOCUS_PERSON if cfg.get("parish_enabled") else ""
 _NO_FOCUS_MODES = ("org", "lecture_md", "conference", "homily")   # 참석자·발표자 중심 양식
 
 
@@ -1408,14 +1413,14 @@ _ROSTER_HEAD = """
 
 
 def apply_focus_person(template: str, summary_mode: str, cfg: dict = None) -> tuple:
-    """설정의 중심 인물로 양식의 인물 표기를 바꾸고, 덧붙일 지시문을 돌려준다.
+    """대화 중심 인물로 양식의 인물 표기를 바꾸고, 덧붙일 지시문을 돌려준다.
     반환: (template, suffix). 중심 인물을 끄면 중립 표기([우리측])를 쓴다."""
     if cfg is None:
         import config
         cfg = config.load_config()
     name = ""
     if cfg.get("focus_person_enabled", True):
-        raw = cfg.get("focus_person", DEFAULT_FOCUS_PERSON) or ""
+        raw = (cfg.get("focus_person", "") or "").strip() or default_focus(cfg)
         name = re.sub(r"[\[\]{}\r\n]", "", raw).strip()   # 중괄호는 str.format 을 깨뜨림
     if summary_mode == "org":
         roster = (cfg.get("parish_roster", "") or "").strip()
@@ -1434,6 +1439,16 @@ def apply_focus_person(template: str, summary_mode: str, cfg: dict = None) -> tu
 - 다른 참석자의 내용도 빠뜨리지 않습니다. 녹취에서 {name}의 발언인지 확실하지 않은 내용을 {name}에게 붙이지 않습니다.
 - {name}이(가) 녹취에 없으면 이 지시는 무시하고, 참석한 것처럼 적지 않습니다."""
     return template, suffix
+
+
+def attendee_block(attendees: str) -> str:
+    """녹음/변환 탭에 입력한 참석자 → 교정·요약에 덧붙일 블록 (비어 있으면 AI가 자동 판단)"""
+    names = (attendees or "").strip()
+    if not names:
+        return ""
+    return ("[참석자 — 사용자가 직접 입력]\n" + names + "\n"
+            "※ 참석자 칸은 이 명단을 따른다. STT에서 이름이 다르게 나오면 이 표기로 바로잡는다. "
+            "명단에 있다는 이유만으로 누가 어떤 발언을 했다고 추정하지 않는다.")
 
 
 def summarize(stt_text: str, api_key: str, progress_cb=None,

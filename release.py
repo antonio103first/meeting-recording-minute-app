@@ -122,6 +122,23 @@ def sha256(p):
     return h.hexdigest()
 
 
+def published_version(svc, channel_id):
+    """채널에 지금 올라가 있는 버전 (없으면 ""). 읽지 못하면 배포를 중단한다."""
+    try:
+        raw = svc.files().get_media(fileId=channel_id).execute()
+        return str(json.loads(raw.decode("utf-8-sig") or "{}").get("version", ""))
+    except Exception as e:
+        die(f"배포 중인 버전을 확인하지 못했습니다: {e}")
+
+
+def refuse_repeat(svc, channel_id, ver):
+    """같은 버전이나 낮은 버전은 두 번 배포하지 않는다."""
+    from updater import parse_version
+    cur = published_version(svc, channel_id)
+    if cur and parse_version(ver) <= parse_version(cur):
+        die(f"v{cur} 가 이미 배포돼 있습니다. v{ver} 는 다시 배포하지 않습니다 — APP_VERSION 을 올리세요.")
+
+
 def upload(svc, setup, ver, notes, channel_id):
     from googleapiclient.http import MediaFileUpload, MediaIoBaseUpload
     import google_drive as gd
@@ -157,6 +174,8 @@ if __name__ == "__main__":
     ver = app_version()
     svc = None if a.no_upload else drive()
     channel = ensure_channel(svc) if svc else None   # 빌드 전에 확보
+    if svc:
+        refuse_repeat(svc, channel, ver)   # 빌드 전에 확인
     if not a.skip_build:
         build()
     setup = make_installer(ver)

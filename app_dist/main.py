@@ -43,7 +43,7 @@ import audio_player
 import updater
 
 # ── 색상 / 스타일 상수 ──────────────────────────────────
-APP_VERSION = "4.1.9"
+APP_VERSION = "4.2.3"
 APP_NAME    = "Roundtable"
 
 BG          = "#F5F6FA"
@@ -430,6 +430,8 @@ class App(tk.Tk):
             on_share=self._share_audio_file)
         self._rec_player.pack(fill="x", pady=(6, 0))
 
+        self._build_meta_card(inner, pad)
+
         # ─ 섹션 2: STT 변환 결과 ────────────────────────
         self._card(inner, "📝 STT 변환 결과").pack(fill="x", **pad)
         stt_card = self._last_card
@@ -492,6 +494,8 @@ class App(tk.Tk):
         # 초기 1개 행 추가
         self._obs_link_add()
 
+        self._build_custom_prompt_card(inner, pad)
+
         # ─ 섹션 3: 회의록 요약 결과 ─────────────────────
         self._card(inner, "📋 회의록 요약 결과").pack(fill="x", **pad)
         sum_card = self._last_card
@@ -519,13 +523,13 @@ class App(tk.Tk):
         self._btn_resummarize.pack(side="left", padx=4)
         self._btn_resummarize.config(state="disabled")
         tk.Label(resummarize_row,
-                 text="← 설정 탭의 커스텀 프롬프트를 적용해 재요약",
+                 text="← 위의 커스텀 프롬프트를 적용해 재요약",
                  font=FONT_SMALL, bg=CARD_BG, fg=TEXT_LIGHT).pack(side="left")
 
 
         # ════ 영역 B: 회의록 추가 변환 (STT 파일 → 회의록) ════
         ttk.Separator(inner).pack(fill="x", padx=20, pady=10)
-        self._card(inner, "📝 회의록 추가 변환 (STT 파일 선택 → 회의록 생성)").pack(fill="x", padx=20, pady=5)
+        self._fold_card(inner, "📝 회의록 추가 변환 (STT 파일 선택 → 회의록 생성)").pack(fill="x", padx=20, pady=5)
         b_card = self._last_card
 
         tk.Label(b_card,
@@ -577,6 +581,170 @@ class App(tk.Tk):
             b_card, height=8, font=FONT_BODY, wrap="word",
             bg="#FAFAFA", relief="solid", bd=1, state="disabled")
         self._b_result_box.pack(fill="x", pady=6)
+
+    def _build_meta_card(self, inner, pad):
+        """STT 변환 위 — 대화 중심 인물 · 참석자 · 파일 제목 · 저장 형식"""
+        self._card(inner, "🙋 요약설정").pack(fill="x", **pad)
+        card = self._last_card
+
+        row = tk.Frame(card, bg=CARD_BG)
+        row.pack(fill="x", pady=2)
+        self._fp_enabled_var = tk.BooleanVar(value=self._cfg.get("focus_person_enabled", True))
+        tk.Checkbutton(row, text="대화 중심 인물:", variable=self._fp_enabled_var,
+                       bg=CARD_BG, font=FONT_BODY, activebackground=CARD_BG,
+                       command=self._save_focus_person).pack(side="left")
+        self._fp_name_var = tk.StringVar(
+            value=(self._cfg.get("focus_person", "") or "").strip() or gemini.default_focus(self._cfg))
+        # 입력하는 즉시 저장 — 다음 요약부터 적용
+        self._fp_name_var.trace_add("write", lambda *_: self._save_focus_person())
+        tk.Entry(row, textvariable=self._fp_name_var, font=FONT_BODY, width=18,
+                 relief="solid", bd=1).pack(side="left", padx=(2, 14))
+        tk.Label(row, text="참석자:", font=FONT_BODY, bg=CARD_BG, fg=TEXT).pack(side="left")
+        self._attendees_var = tk.StringVar()
+        # 직접 고친 참석자는 새 파일을 골라도 지우지 않는다
+        self._attendees_var.trace_add("write", lambda *_: setattr(self, "_meta_used", False))
+        tk.Entry(row, textvariable=self._attendees_var, font=FONT_BODY,
+                 relief="solid", bd=1).pack(side="left", fill="x", expand=True, padx=4)
+        focus_hint = (f"중심 인물을 비워 두면 {gemini.default_focus(self._cfg)} 기준입니다. "
+                      if gemini.default_focus(self._cfg) else "중심 인물을 비워 두면 특정 인물 없이 요약합니다. ")
+        tk.Label(card, text=focus_hint +
+                            "참석자를 비워 두면 AI가 자동으로 판단합니다.",
+                 font=FONT_SMALL, bg=CARD_BG, fg=TEXT_LIGHT).pack(anchor="w")
+
+        row = tk.Frame(card, bg=CARD_BG)
+        row.pack(fill="x", pady=(8, 2))
+        tk.Label(row, text="파일 제목:", font=FONT_BODY, bg=CARD_BG, fg=TEXT).pack(side="left")
+        self._title_auto = ""
+        self._title_var = tk.StringVar()
+        tk.Entry(row, textvariable=self._title_var, font=FONT_BODY,
+                 relief="solid", bd=1).pack(side="left", fill="x", expand=True, padx=4)
+        self._reset_title()
+        tk.Label(card, text="묻지 않고 자동 저장합니다. 제목을 바꾸면 그 이름으로, "
+                            "그대로 두면 요약에서 뽑은 제목으로 저장합니다.",
+                 font=FONT_SMALL, bg=CARD_BG, fg=TEXT_LIGHT).pack(anchor="w")
+
+        row = tk.Frame(card, bg=CARD_BG)
+        row.pack(fill="x", pady=(8, 0))
+        tk.Label(row, text="저장 형식:", font=FONT_BODY, bg=CARD_BG, fg=TEXT).pack(side="left")
+        self._ext_vars = {}
+        for label, key, default in (("STT 변환본", "stt_ext", "txt"),
+                                    ("회의록(요약)", "summary_ext", "md")):
+            tk.Label(row, text=label, font=FONT_BODY, bg=CARD_BG,
+                     fg=TEXT_LIGHT).pack(side="left", padx=(12, 2))
+            var = tk.StringVar(value=self._cfg.get(key, default))
+            self._ext_vars[key] = var
+            for ext, name in (("txt", "텍스트(.txt)"), ("md", "MD(.md)")):
+                tk.Radiobutton(row, text=name, variable=var, value=ext, bg=CARD_BG,
+                               font=FONT_BODY, activebackground=CARD_BG,
+                               command=self._save_file_ext).pack(side="left", padx=2)
+        tk.Label(card, text="Obsidian 노트는 항상 .md 로 저장합니다.",
+                 font=FONT_SMALL, bg=CARD_BG, fg=TEXT_LIGHT).pack(anchor="w")
+
+    def _build_custom_prompt_card(self, inner, pad):
+        """STT 변환 아래 — 요약 커스텀 프롬프트 (입력 즉시 저장)"""
+        self._card(inner, "🎯 요약 커스텀 프롬프트").pack(fill="x", **pad)
+        outer = self._last_card
+        # 펼침/접음 — 기본은 접음. 제목을 누르면 바뀐다.
+        header, separator = outer.winfo_children()
+        cp_card = tk.Frame(outer, bg=CARD_BG)
+        separator.pack_forget()
+        header.pack_configure(pady=0)
+        header.config(cursor="hand2")
+        self._cp_open = False
+
+        def _title():
+            state = "  (사용 중)" if self._cp_enabled_var.get() else ""
+            header.config(text=f"{'▼' if self._cp_open else '▶'} 🎯 요약 커스텀 프롬프트{state}")
+
+        def _toggle(_event=None):
+            self._cp_open = not self._cp_open
+            if self._cp_open:
+                separator.pack(fill="x", pady=8)
+                cp_card.pack(fill="x")
+            else:
+                separator.pack_forget()
+                cp_card.pack_forget()
+            _title()
+        header.bind("<Button-1>", _toggle)
+
+        self._cp_enabled_var = tk.BooleanVar(value=self._cfg.get("custom_prompt_enabled", False))
+        self._cp_enabled_var.trace_add("write", lambda *_: _title())
+        _title()
+        tk.Checkbutton(cp_card, text="✅ 활성화 — 아래 지시사항을 요약 프롬프트에 추가합니다",
+                       variable=self._cp_enabled_var, bg=CARD_BG, font=FONT_BODY,
+                       activebackground=CARD_BG,
+                       command=self._sync_custom_prompt).pack(anchor="w", pady=(0, 4))
+
+        self._cp_text = scrolledtext.ScrolledText(
+            cp_card, height=3, font=FONT_BODY, wrap="word",
+            bg="#FAFAFA", relief="solid", bd=1)
+        self._cp_text.insert("1.0", self._cfg.get("custom_prompt_text", ""))
+        self._cp_text.pack(fill="x", pady=4)
+        self._cp_text.edit_modified(False)
+
+        def _on_modified(_event):
+            if self._cp_text.edit_modified():
+                self._sync_custom_prompt()
+                self._cp_text.edit_modified(False)
+        self._cp_text.bind("<<Modified>>", _on_modified)
+
+        row = tk.Frame(cp_card, bg=CARD_BG)
+        row.pack(fill="x")
+        tk.Label(row, text="템플릿:", font=FONT_SMALL, bg=CARD_BG, fg=TEXT).pack(side="left")
+        self._cp_tmpl_var = tk.StringVar()
+        self._cp_tmpl_cb = ttk.Combobox(row, textvariable=self._cp_tmpl_var,
+                                        width=20, state="readonly", font=FONT_SMALL)
+        self._refresh_prompt_templates()
+        self._cp_tmpl_cb.pack(side="left", padx=4)
+        self._btn(row, "불러오기", TEXT_LIGHT, self._load_prompt_template, w=8).pack(side="left", padx=2)
+        self._btn(row, "템플릿 저장", SUCCESS, self._save_prompt_template, w=10).pack(side="left", padx=2)
+        self._btn(row, "삭제", DANGER, self._delete_prompt_template, w=6).pack(side="left", padx=2)
+        self._btn(row, "초기화", TEXT_LIGHT, self._reset_custom_prompt, w=8).pack(side="left", padx=2)
+
+        tk.Label(cp_card,
+                 text='예: "기술 결정과 배포 일정을 강조해줘" | "결정사항을 목록으로 명확히 정리해줘"',
+                 font=FONT_SMALL, bg=CARD_BG, fg=TEXT_LIGHT).pack(anchor="w", pady=(4, 0))
+
+    def _reset_title(self):
+        """파일 제목을 기본값(YYYYMMDD_모드)으로 되돌린다."""
+        self._title_auto = self._make_default_name("")
+        self._title_var.set(self._title_auto)
+
+    def _refresh_title_default(self):
+        """사용자가 고치지 않은 제목만 새 요약 방식·날짜에 맞춰 갱신"""
+        if self._title_var.get().strip() in ("", self._title_auto):
+            self._reset_title()
+
+    def _custom_title(self) -> str:
+        """사용자가 미리 입력한 제목 (기본값 그대로면 빈 문자열)"""
+        typed = self._title_var.get().strip()
+        if not typed or typed == self._title_auto:
+            return ""
+        return re.sub(r'[\\/:*?"<>|]', "_", typed)
+
+    def _unique_name(self, name: str) -> str:
+        """묻지 않고 저장하므로, 같은 이름의 저장본이 있으면 _2, _3 … 을 붙인다."""
+        dirs = [Path(config.STT_SAVE_DIR), Path(config.SUMMARY_SAVE_DIR)]
+        obs = (self._cfg.get("obsidian_meeting_dir") or "").strip()
+        if obs:
+            dirs.append(Path(obs))
+        cand, n = name, 1
+        while any((d / f"{cand}{suffix}.{ext}").exists()
+                  for d in dirs
+                  for suffix in ("", "_STT", "_회의록", "_재요약", "_커스텀요약")
+                  for ext in ("txt", "md")):
+            n += 1
+            cand = f"{name}_{n}"
+        return cand
+
+    def _new_source_selected(self):
+        """새 녹음·새 파일 — 이미 저장을 마친 회의의 참석자는 비운다."""
+        if getattr(self, "_meta_used", False):
+            self._attendees_var.set("")
+        self._refresh_title_default()
+
+    def _attendee_block(self) -> str:
+        return gemini.attendee_block(self._attendees_var.get())
 
     # ════════════════════════════════════════════════════
     # 탭 2 : 회의 목록 (v3 — 분리뷰 + 4개 액션 버튼)
@@ -906,7 +1074,7 @@ class App(tk.Tk):
                  font=FONT_SMALL, bg=CARD_BG, fg=TEXT_LIGHT).pack(anchor="w")
 
         # ─ 인명·호칭 사전 (v4.1.5) ───────────────────────
-        self._card(inner, "👤 인명·호칭 사전").pack(fill="x", **pad)
+        self._fold_card(inner, "👤 인명·호칭 사전").pack(fill="x", **pad)
         ng_card = self._last_card
         tk.Label(ng_card, text="자주 나오는 인물의 올바른 표기와 역할을 한 줄씩 적어 두면 문맥 교정·요약에 항상 반영됩니다. (매번 입력 불필요)",
                  font=FONT_SMALL, bg=CARD_BG, fg=TEXT_LIGHT, wraplength=620, justify="left").pack(anchor="w")
@@ -918,29 +1086,9 @@ class App(tk.Tk):
         self._ng_text.pack(fill="x", pady=4)
         self._btn(ng_card, "저장", ACCENT, self._save_name_glossary, w=8).pack(anchor="w", padx=4)
 
-        # ─ 요약 중심 인물 ───────────────────────────────
-        self._card(inner, "🙋 요약 중심 인물").pack(fill="x", **pad)
-        fp_card = self._last_card
-        self._fp_enabled_var = tk.BooleanVar(value=self._cfg.get("focus_person_enabled", True))
-        tk.Checkbutton(fp_card, text="이 사람 중심으로 회의록 요약", variable=self._fp_enabled_var,
-                       bg=CARD_BG, font=FONT_BODY, activebackground=CARD_BG,
-                       command=self._save_focus_person).pack(anchor="w")
-        fp_row = tk.Frame(fp_card, bg=CARD_BG)
-        fp_row.pack(fill="x", pady=4)
-        tk.Label(fp_row, text="이름·직책:", font=FONT_BODY, bg=CARD_BG, fg=TEXT).pack(side="left")
-        self._fp_name_var = tk.StringVar(
-            value=self._cfg.get("focus_person", gemini.DEFAULT_FOCUS_PERSON))
-        # 입력하는 즉시 저장 — 「저장」을 누르지 않아도 다음 요약부터 적용
-        self._fp_name_var.trace_add("write", lambda *_: self._save_focus_person())
-        tk.Entry(fp_row, textvariable=self._fp_name_var, font=FONT_BODY, width=24,
-                 relief="solid", bd=1).pack(side="left", padx=6)
-        self._btn(fp_row, "저장", ACCENT, self._save_focus_person, w=8).pack(side="left", padx=4)
-        tk.Label(fp_card, text="예) 홍길동 팀장 · 비워 두면 중심 인물 없이 요약합니다. 강론, 강의, 컨퍼런스 등 일부 양식에는 적용하지 않습니다.",
-                 font=FONT_SMALL, bg=CARD_BG, fg=TEXT_LIGHT).pack(anchor="w")
-
         if self._parish:
             # ─ 본당 조직도 ──────────────────────────────────
-            self._card(inner, "⛪ 본당 조직도 (본당·단체회의 인명 참고)").pack(fill="x", **pad)
+            self._fold_card(inner, "⛪ 본당 조직도 (본당·단체회의 인명 참고)").pack(fill="x", **pad)
             ro_card = self._last_card
             self._roster_text = scrolledtext.ScrolledText(
                 ro_card, height=6, font=FONT_BODY, wrap="word", bg="#FAFAFA", relief="solid", bd=1)
@@ -949,67 +1097,6 @@ class App(tk.Tk):
             self._btn(ro_card, "저장", ACCENT, self._save_parish_roster, w=8).pack(anchor="w", padx=4)
             tk.Label(ro_card, text="예) 재정관리위원장 홍길동 안드레아 · 이 PC에만 저장되며 본당·단체회의 양식에만 씁니다.",
                      font=FONT_SMALL, bg=CARD_BG, fg=TEXT_LIGHT).pack(anchor="w")
-
-        # ─ 저장 파일 형식 ───────────────────────────────
-        self._card(inner, "📄 저장 파일 형식").pack(fill="x", **pad)
-        ext_card = self._last_card
-        self._ext_vars = {}
-        for label, key, default in (("STT 변환본", "stt_ext", "txt"),
-                                    ("회의록(요약)", "summary_ext", "md")):
-            row = tk.Frame(ext_card, bg=CARD_BG)
-            row.pack(fill="x", pady=2)
-            tk.Label(row, text=label, font=FONT_BODY, bg=CARD_BG, fg=TEXT,
-                     width=12, anchor="w").pack(side="left")
-            var = tk.StringVar(value=self._cfg.get(key, default))
-            self._ext_vars[key] = var
-            for ext in ("txt", "md"):
-                tk.Radiobutton(row, text="." + ext, variable=var, value=ext, bg=CARD_BG,
-                               font=FONT_BODY, activebackground=CARD_BG,
-                               command=self._save_file_ext).pack(side="left", padx=6)
-        tk.Label(ext_card, text="Obsidian 노트는 항상 .md 로 저장합니다.",
-                 font=FONT_SMALL, bg=CARD_BG, fg=TEXT_LIGHT).pack(anchor="w")
-
-        # ─ 커스텀 프롬프트 ──────────────────────────────
-        self._card(inner, "🎯 요약 커스텀 프롬프트").pack(fill="x", **pad)
-        cp_card = self._last_card
-
-        self._cp_enabled_var = tk.BooleanVar(value=self._cfg.get("custom_prompt_enabled", False))
-        tk.Checkbutton(cp_card, text="✅ 활성화 — 아래 지시사항을 요약 프롬프트에 추가합니다",
-                       variable=self._cp_enabled_var, bg=CARD_BG, font=FONT_BODY,
-                       activebackground=CARD_BG).pack(anchor="w", pady=(0, 6))
-
-        tk.Label(cp_card, text="현재 지시사항:", font=FONT_BODY,
-                 bg=CARD_BG, fg=TEXT).pack(anchor="w")
-        self._cp_text = scrolledtext.ScrolledText(
-            cp_card, height=4, font=FONT_BODY, wrap="word",
-            bg="#FAFAFA", relief="solid", bd=1)
-        self._cp_text.insert("1.0", self._cfg.get("custom_prompt_text", ""))
-        self._cp_text.pack(fill="x", pady=4)
-
-        cp_btn_row1 = tk.Frame(cp_card, bg=CARD_BG)
-        cp_btn_row1.pack(fill="x", pady=(0, 4))
-        self._btn(cp_btn_row1, "저장", ACCENT, self._save_custom_prompt, w=8).pack(side="left", padx=4)
-        self._btn(cp_btn_row1, "초기화", TEXT_LIGHT, self._reset_custom_prompt, w=8).pack(side="left", padx=4)
-
-        cp_btn_row2 = tk.Frame(cp_card, bg=CARD_BG)
-        cp_btn_row2.pack(fill="x")
-        tk.Label(cp_btn_row2, text="템플릿:", font=FONT_SMALL,
-                 bg=CARD_BG, fg=TEXT).pack(side="left")
-        self._cp_tmpl_var = tk.StringVar()
-        self._cp_tmpl_cb = ttk.Combobox(cp_btn_row2, textvariable=self._cp_tmpl_var,
-                                        width=20, state="readonly", font=FONT_SMALL)
-        self._refresh_prompt_templates()
-        self._cp_tmpl_cb.pack(side="left", padx=4)
-        self._btn(cp_btn_row2, "불러오기", TEXT_LIGHT,
-                  self._load_prompt_template, w=8).pack(side="left", padx=2)
-        self._btn(cp_btn_row2, "템플릿 저장", SUCCESS,
-                  self._save_prompt_template, w=10).pack(side="left", padx=2)
-        self._btn(cp_btn_row2, "삭제", DANGER,
-                  self._delete_prompt_template, w=6).pack(side="left", padx=2)
-
-        tk.Label(cp_card,
-                 text='예: "기술 결정과 배포 일정을 강조해줘" | "결정사항을 목록으로 명확히 정리해줘"',
-                 font=FONT_SMALL, bg=CARD_BG, fg=TEXT_LIGHT).pack(anchor="w", pady=(4, 0))
 
         # ─ Google Drive 설정 (A방식) ─────────────────────
         self._card(inner, "☁ Google Drive 자동 업로드 설정").pack(fill="x", **pad)
@@ -1489,6 +1576,7 @@ class App(tk.Tk):
             if sel > 0 and hasattr(self, "_mic_devices"):
                 idx = self._mic_devices[sel - 1]["index"]
             self._rec_player.clear()   # 녹음 시작 시 기존 재생 정지(장치 충돌 방지)
+            self._new_source_selected()
             ok, msg = self._recorder.start_recording(device_index=idx)
             if ok:
                 self._btn_rec.config(text="● 녹음 중...", bg=DANGER)
@@ -1552,6 +1640,7 @@ class App(tk.Tk):
                         "*.mp3 *.wav *.m4a *.mp4 *.ogg *.flac"),
                        ("모든 파일", "*.*")])
         if path:
+            self._new_source_selected()
             self._current_mp3 = path
             self._cur_file_var.set(path)
             self._rec_player.load(path)
@@ -1617,7 +1706,7 @@ class App(tk.Tk):
         # ① txt 파일 선택
         path = filedialog.askopenfilename(
             title="STT 결과 TXT 파일 선택",
-            filetypes=[("텍스트 파일", "*.txt"), ("모든 파일", "*.*")],
+            filetypes=[("STT 텍스트·MD 파일", "*.txt *.md"), ("모든 파일", "*.*")],
         )
         if not path:
             return
@@ -1642,6 +1731,7 @@ class App(tk.Tk):
             return
 
         # ③ STT 박스에 내용 표시
+        self._new_source_selected()
         self._stt_box.delete("1.0", "end")
         self._stt_box.insert("1.0", stt_text)
         self._stt_text = stt_text
@@ -1842,6 +1932,9 @@ class App(tk.Tk):
         self._sum_status_var.set("")
         self._save_status_var.set("처리 중...")
 
+        # tkinter 변수는 메인 스레드에서 미리 읽는다
+        refine_context = chr(10).join(filter(None, [self._glossary_block(), self._attendee_block()]))
+
         def run_stt():
             # ★ v3.1.4: STT 안정화 — 네트워크성 오류 재시도 + Clova 실패 시 Gemini 자동 폴백(모바일 v3.7.20/21 대응)
             import time as _t
@@ -1920,7 +2013,7 @@ class App(tk.Tk):
                 self.after(0, lambda: self._stt_status_var.set("STT 문맥 교정 중..."))
                 try:
                     rok, rtext = gemini.refine_transcript(
-                        text, gkey, context=self._glossary_block(), cancel_event=self._cancel_event, fix_speakers=True,
+                        text, gkey, context=refine_context, cancel_event=self._cancel_event, fix_speakers=True,
                         status_cb=lambda msg: self.after(0, lambda: self._stt_status_var.set(msg)))
                 except Exception as e:
                     rok, rtext = False, f"교정 오류: {e}"
@@ -2034,7 +2127,7 @@ class App(tk.Tk):
         custom_inst = ""
         if self._cfg.get("custom_prompt_enabled") and self._cfg.get("custom_prompt_text"):
             custom_inst = self._cfg["custom_prompt_text"]
-        custom_inst = chr(10).join(filter(None, [custom_inst, self._glossary_block()]))
+        custom_inst = chr(10).join(filter(None, [custom_inst, self._glossary_block(), self._attendee_block()]))
 
         prev_notes = self._get_obsidian_notes_content()
 
@@ -2107,17 +2200,10 @@ class App(tk.Tk):
         self._sum_status_var.set("✅ 요약 완료!")
         self._set_prog(self._sum_prog, 100)
 
-        # ⑤ 파일명 입력 팝업
-        default_name = self._make_default_name(text)
-        save_name = simpledialog.askstring(
-            "파일명 입력",
-            "저장할 파일명을 입력하세요 (확장자 제외):",
-            initialvalue=default_name,
-            parent=self,
-        )
-        if not save_name or not save_name.strip():
-            save_name = default_name
-        save_name = save_name.strip()
+        # ⑤ 파일명 — 묻지 않는다. 미리 입력한 제목, 없으면 요약에서 뽑은 기본 이름
+        save_name = self._unique_name(self._custom_title() or self._make_default_name(text))
+        self._reset_title()        # 이번 제목이 다음 회의에 남지 않도록
+        self._meta_used = True
 
         # ⑥ 로컬 저장
         msgs = []
@@ -2371,7 +2457,7 @@ class App(tk.Tk):
             return f"⚠ Obsidian 저장 실패: {e}"
 
     def _resummarize(self):
-        """🔄 커스텀 재요약 — 설정 탭의 커스텀 프롬프트를 현재 STT 텍스트에 적용"""
+        """🔄 커스텀 재요약 — 녹음/변환 탭의 커스텀 프롬프트를 현재 STT 텍스트에 적용"""
         if not self._stt_text:
             messagebox.showwarning("알림", "STT 변환 결과가 없습니다. 먼저 변환을 실행해주세요.")
             return
@@ -2385,11 +2471,10 @@ class App(tk.Tk):
         custom_text = self._cfg.get("custom_prompt_text", "")
         if not custom_text.strip():
             messagebox.showwarning("알림",
-                "설정 탭 → 🎯 요약 커스텀 프롬프트에 지시사항을 입력하고 저장해주세요.")
-            self._nb.select(2)
+                "STT 변환 아래의 🎯 요약 커스텀 프롬프트에 지시사항을 입력해주세요.")
             return
 
-        custom_text = chr(10).join(filter(None, [custom_text, self._glossary_block()]))
+        custom_text = chr(10).join(filter(None, [custom_text, self._glossary_block(), self._attendee_block()]))
         self._processing = True
         self._cancel_event.clear()
         self._btn_pipeline.config(state="disabled")
@@ -2465,17 +2550,9 @@ class App(tk.Tk):
         self._sum_status_var.set("✅ 커스텀 재요약 완료!")
         self._set_prog(self._sum_prog, 100)
 
-        # ── 파일명 입력 팝업 ─────────────────────────────
-        default_name = self._make_default_name(text)
-        save_name = simpledialog.askstring(
-            "파일명 입력",
-            "저장할 파일명을 입력하세요 (확장자 제외):",
-            initialvalue=default_name,
-            parent=self,
-        )
-        if not save_name or not save_name.strip():
-            save_name = default_name
-        save_name = save_name.strip()
+        # ── 파일명 (묻지 않음) ───────────────────────────
+        save_name = self._unique_name(self._custom_title() or self._make_default_name(text))
+        self._reset_title()
 
         # ── 로컬 저장 ────────────────────────────────────
         msgs = []
@@ -4028,15 +4105,15 @@ class App(tk.Tk):
                 "※ 사전에 있는 인물의 이름이 STT에서 다르게 나오면 사전의 표기로 바로잡는다. "
                 "사전에 없는 호칭(회장님 등)을 사전의 인물과 임의로 같은 사람으로 연결하지 않는다.")
 
-    def _save_custom_prompt(self):
+    def _sync_custom_prompt(self):
         self._cfg["custom_prompt_enabled"] = self._cp_enabled_var.get()
         self._cfg["custom_prompt_text"] = self._cp_text.get("1.0", "end").strip()
         config.save_config(self._cfg)
-        messagebox.showinfo("저장 완료", "커스텀 프롬프트가 저장되었습니다.")
 
     def _reset_custom_prompt(self):
         self._cp_text.delete("1.0", "end")
         self._cp_enabled_var.set(False)
+        self._sync_custom_prompt()
 
     def _refresh_prompt_templates(self):
         templates = self._cfg.get("custom_prompts", [])
@@ -4160,6 +4237,7 @@ class App(tk.Tk):
             self._pipeline_sum_mode = mode
             config.save_config(self._cfg)
             self._btn_sum_mode.config(text=self._sum_mode_button_label())
+            self._refresh_title_default()
             dlg.destroy()
 
         btn_row = tk.Frame(dlg, bg=BG)
@@ -4353,6 +4431,29 @@ class App(tk.Tk):
         self._last_card = inner
         return frame
 
+    def _fold_card(self, parent, title: str):
+        """접을 수 있는 카드 — 기본은 접음. 제목을 누르면 펼친다. 내용은 self._last_card 에 담는다."""
+        frame = self._card(parent, title)
+        outer = self._last_card
+        header, separator = outer.winfo_children()
+        separator.pack_forget()
+        header.pack_configure(pady=0)
+        header.config(text=f"▶ {title}", cursor="hand2")
+        body = tk.Frame(outer, bg=CARD_BG)
+
+        def _toggle(_event=None):
+            if body.winfo_manager():
+                separator.pack_forget()
+                body.pack_forget()
+                header.config(text=f"▶ {title}")
+            else:
+                separator.pack(fill="x", pady=8)
+                body.pack(fill="x")
+                header.config(text=f"▼ {title}")
+        header.bind("<Button-1>", _toggle)
+        self._last_card = body
+        return frame
+
     @staticmethod
     def _btn(parent, text, color, cmd, w=10):
         b = tk.Button(parent, text=text, bg=color, fg=WHITE,
@@ -4467,11 +4568,12 @@ class App(tk.Tk):
 
         # 커스텀 프롬프트 (1회성)
         custom_inst = self._b_custom_prompt.get("1.0", "end").strip()
-        # 설정 탭 전역 프롬프트 + 1회성 프롬프트 결합
+        # 커스텀 프롬프트 + 1회성 프롬프트 결합
         global_prompt = ""
         if self._cfg.get("custom_prompt_enabled") and self._cfg.get("custom_prompt_text"):
             global_prompt = self._cfg["custom_prompt_text"]
-        combined_inst = chr(10).join(filter(None, [global_prompt, custom_inst, self._glossary_block()]))
+        combined_inst = chr(10).join(filter(None, [global_prompt, custom_inst,
+                                                  self._glossary_block(), self._attendee_block()]))
 
         # UI 초기화
         self._b_cancel_event = threading.Event()
@@ -4531,7 +4633,8 @@ class App(tk.Tk):
                 return
 
             if ok:
-                self.after(0, lambda r=result: self._b_on_success(r, mode_label, combined_inst, chosen_mode))
+                self.after(0, lambda r=result: self._b_on_success(
+                    r, mode_label, global_prompt + custom_inst, chosen_mode))
             else:
                 err = result
                 self.after(0, lambda e=err: self._b_status_var.set(f"❌ 오류: {e}"))
@@ -4551,26 +4654,18 @@ class App(tk.Tk):
         self._btn_b_convert.config(state="normal")
         self._btn_b_stop.config(state="disabled")
 
-        # 기본 파일명: {제목}_{YYYYMMDD}({모드명})
-        _base = self._make_default_name(summary_text, mode=sum_mode or self._pipeline_sum_mode)
+        # 파일명 — 묻지 않는다
+        _base = self._custom_title() or self._make_default_name(
+            summary_text, mode=sum_mode or self._pipeline_sum_mode)
         if custom_inst.strip():
             _base += "_커스텀요약"
-        _ext = "." + fm.text_ext("summary_ext", "md")
-        default_name = _base + _ext
-
-        # 저장 다이얼로그
-        out_path = filedialog.asksaveasfilename(
-            title="회의록 저장",
-            initialfile=default_name,
-            initialdir=str(config.SUMMARY_SAVE_DIR),
-            defaultextension=_ext,
-            filetypes=[("텍스트 파일" if _ext == ".txt" else "Markdown", "*" + _ext), ("모든 파일", "*.*")]
-        )
-        if not out_path:
-            self._b_status_var.set("저장 취소됨. 텍스트는 위에서 복사 가능합니다.")
-            return
+        _base = self._unique_name(_base)
+        self._reset_title()
+        out_dir = Path(config.SUMMARY_SAVE_DIR)
+        out_path = str(out_dir / f"{_base}.{fm.text_ext('summary_ext', 'md')}")
 
         try:
+            out_dir.mkdir(parents=True, exist_ok=True)
             Path(out_path).write_text(summary_text, encoding="utf-8")
             self._b_status_var.set(f"✅ 저장 완료: {Path(out_path).name}")
             # DB 저장
@@ -4601,7 +4696,6 @@ class App(tk.Tk):
 
             if messagebox.askyesno("저장 완료",
                                    f"회의록이 저장되었습니다.\n\n{out_path}{obs_msg}\n\n파일 위치를 탐색기에서 열겠습니까?"):
-                import file_manager as fm
                 fm.open_file_in_explorer(out_path)
         except Exception as e:
             messagebox.showerror("저장 오류", str(e))
